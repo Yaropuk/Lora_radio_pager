@@ -1,0 +1,17 @@
+#pragma once
+
+#include "Display.h"
+
+class Menu
+{
+public:
+    static constexpr int ITEM_COUNT = 2;
+
+    // delta: -1 вверх, +1 вниз (по кругу)
+    void move(int delta);
+    int getSelected() const { return selected; }
+    void draw(Display& display) const;
+
+private:
+    int selected = 0;
+};

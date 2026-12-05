@@ -7,7 +7,7 @@ namespace
 
     // Ослабление: 16 бит -> 12 бит ЦАП это >> 4, ещё один сдвиг
     // оставляет запас, потому что PAM8403 сильно усиливает.
-    constexpr int OUTPUT_SHIFT = 6;
+    constexpr int OUTPUT_SHIFT = 5;
 }
 
 extern "C" void GPDMA1_Channel1_IRQHandler(void)
@@ -18,15 +18,19 @@ extern "C" void GPDMA1_Channel1_IRQHandler(void)
     }
 }
 
-void Speaker::begin()
+bool Speaker::begin(const Pin& output)
 {
-    __HAL_RCC_GPIOA_CLK_ENABLE();
+    if (output.port != GPIOA ||
+        (output.pin != GPIO_PIN_4 && output.pin != GPIO_PIN_5))
+    {
+        return false;
+    }
 
-    GPIO_InitTypeDef gpio = {};
-    gpio.Pin = GPIO_PIN_4;
-    gpio.Mode = GPIO_MODE_ANALOG;
-    gpio.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOA, &gpio);
+    const bool second = (output.pin == GPIO_PIN_5);
+    // Биты канала 2 в DAC_CR и DAC_SR сдвинуты на 16
+    const uint32_t shift = second ? 16 : 0;
+
+    output.configure(GPIO_MODE_ANALOG);
 
     __HAL_RCC_PWR_CLK_ENABLE();
     SET_BIT(PWR->SVMCR, PWR_SVMCR_ASV);
@@ -52,10 +56,12 @@ void Speaker::begin()
     node.llr = link;
 
     dma->CTR1 = DMA_CTR1_SDW_LOG2_1 | DMA_CTR1_DDW_LOG2_1 | DMA_CTR1_SINC;
-    dma->CTR2 = GPDMA1_REQUEST_DAC1_CH1 | DMA_CTR2_DREQ;
+    dma->CTR2 = (second ? GPDMA1_REQUEST_DAC1_CH2 : GPDMA1_REQUEST_DAC1_CH1) |
+        DMA_CTR2_DREQ;
     dma->CBR1 = node.br1;
     dma->CSAR = node.sar;
-    dma->CDAR = reinterpret_cast<uint32_t>(&DAC1->DHR12R1);
+    dma->CDAR = reinterpret_cast<uint32_t>(
+        second ? &DAC1->DHR12R2 : &DAC1->DHR12R1);
     dma->CLBAR = nodeAddress & DMA_CLBAR_LBA;
     dma->CLLR = link;
 
@@ -67,15 +73,26 @@ void Speaker::begin()
     dma->CCR = DMA_CCR_HTIE | DMA_CCR_TCIE;
     SET_BIT(dma->CCR, DMA_CCR_EN);
 
-    // DAC: запуск от TIM6 TRGO (TSEL = 5), выход с буфером на PA4
-    DAC1->DHR12R1 = MIDPOINT;
-    DAC1->CR = DAC_CR_TSEL1_2 | DAC_CR_TSEL1_0;
-    SET_BIT(DAC1->CR, DAC_CR_EN1);
-    while (!READ_BIT(DAC1->SR, DAC_SR_DAC1RDY)) {}
-    SET_BIT(DAC1->CR, DAC_CR_DMAEN1 | DAC_CR_TEN1);
+    // DAC: запуск от TIM6 TRGO (TSEL = 5), выход с буфером
+    if (second) DAC1->DHR12R2 = MIDPOINT;
+    else DAC1->DHR12R1 = MIDPOINT;
+
+    SET_BIT(DAC1->CR, (DAC_CR_TSEL1_2 | DAC_CR_TSEL1_0) << shift);
+    SET_BIT(DAC1->CR, DAC_CR_EN1 << shift);
+    while (!READ_BIT(DAC1->SR, DAC_SR_DAC1RDY << shift)) {}
+    SET_BIT(DAC1->CR, (DAC_CR_DMAEN1 | DAC_CR_TEN1) << shift);
+
+    return true;
 }
 
-bool Speaker::write(const int16_t(&block)[BLOCK_SAMPLES])
+void Speaker::clear()
+{
+    __disable_irq();
+    head = tail;
+    __enable_irq();
+}
+
+bool Speaker::write(const int16_t (&block)[BLOCK_SAMPLES])
 {
     const uint32_t next = (head + 1) % QUEUE_BLOCKS;
 

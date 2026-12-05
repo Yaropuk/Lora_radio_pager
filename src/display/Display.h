@@ -3,6 +3,7 @@
 
 #include "stm32u5xx_hal.h"
 #include "u8g2.h"
+#include "../common/Pin.h"
 
 class Display
 {
@@ -10,7 +11,7 @@ public:
     Display();
 
     // Инициализация дисплея
-    bool begin();
+    bool begin(const Pin& sda, const Pin& scl);
 
     // Управление буфером
     void clear();
@@ -50,6 +51,5 @@ private:
 
     bool initialized;
 
-    void initializeGPIO();
     void delayMicroseconds(uint32_t us);
 };

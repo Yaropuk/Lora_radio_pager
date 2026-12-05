@@ -1,8 +1,8 @@
 #pragma once
 
-#include "stm32u5xx_hal.h"
+#include "../common/Pin.h"
 
-// PA4 (DAC1_OUT1) -> вход усилителя PAM8403.
+// DAC1 -> вход усилителя PAM8403. Только PA4 (канал 1) или PA5 (канал 2).
 // Использует тот же TIM6, что и микрофон (8 кГц), поэтому
 // begin() вызывается после Microphone::begin().
 class Speaker
@@ -10,10 +10,13 @@ class Speaker
 public:
     static constexpr uint32_t BLOCK_SAMPLES = 160;   // 20 мс
 
-    void begin();
+    bool begin(const Pin& output);
 
     // Поставить блок PCM в очередь. false - очередь полна.
-    bool write(const int16_t(&block)[BLOCK_SAMPLES]);
+    bool write(const int16_t (&block)[BLOCK_SAMPLES]);
+
+    // Выбросить всё, что ещё не проиграно
+    void clear();
 
     // true - очередь отдана в DMA
     bool isIdle() const { return head == tail; }
@@ -22,7 +25,7 @@ public:
     void handleDmaInterrupt();
 
 private:
-    static constexpr uint32_t QUEUE_BLOCKS = 8;
+    static constexpr uint32_t QUEUE_BLOCKS = 16;     // запас, пока рисуется экран
     static constexpr uint16_t MIDPOINT = 2048;       // середина 12-битного ЦАП
 
     // Элемент связанного списка GPDMA (для кольцевого режима)

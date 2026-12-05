@@ -4,8 +4,9 @@
 
 namespace
 {
-    constexpr uint16_t SDA_PIN = GPIO_PIN_4; // PB4
-    constexpr uint16_t SCL_PIN = GPIO_PIN_5; // PB5
+    // Выводы программного I2C, задаются в Display::begin()
+    Pin sdaPin = {};
+    Pin sclPin = {};
 
     // GPIO и задержки для U8g2
     uint8_t STM32_GPIO_Delay(
@@ -21,41 +22,18 @@ namespace
         switch (message)
         {
         case U8X8_MSG_GPIO_AND_DELAY_INIT:
-        {
-            __HAL_RCC_GPIOB_CLK_ENABLE();
-
-            GPIO_InitTypeDef gpio = {};
-
-            gpio.Pin = SDA_PIN | SCL_PIN;
-            gpio.Mode = GPIO_MODE_OUTPUT_OD;
-            gpio.Pull = GPIO_NOPULL;
-            gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-
-            HAL_GPIO_Init(GPIOB, &gpio);
-
-            HAL_GPIO_WritePin(
-                GPIOB,
-                SDA_PIN | SCL_PIN,
-                GPIO_PIN_SET
-            );
-
+            sdaPin.configure(GPIO_MODE_OUTPUT_OD);
+            sclPin.configure(GPIO_MODE_OUTPUT_OD);
+            sdaPin.write(true);
+            sclPin.write(true);
             break;
-        }
 
         case U8X8_MSG_GPIO_I2C_CLOCK:
-            HAL_GPIO_WritePin(
-                GPIOB,
-                SCL_PIN,
-                argument ? GPIO_PIN_SET : GPIO_PIN_RESET
-            );
+            sclPin.write(argument);
             break;
 
         case U8X8_MSG_GPIO_I2C_DATA:
-            HAL_GPIO_WritePin(
-                GPIOB,
-                SDA_PIN,
-                argument ? GPIO_PIN_SET : GPIO_PIN_RESET
-            );
+            sdaPin.write(argument);
             break;
 
         case U8X8_MSG_DELAY_MILLI:
@@ -110,14 +88,10 @@ Display::Display()
     std::memset(&u8g2, 0, sizeof(u8g2));
 }
 
-void Display::initializeGPIO()
+bool Display::begin(const Pin& sda, const Pin& scl)
 {
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-}
-
-bool Display::begin()
-{
-    initializeGPIO();
+    sdaPin = sda;
+    sclPin = scl;
 
     // SH1106, 128x64, полный буфер,
     // программный I2C.

@@ -1,12 +1,36 @@
 #include "stm32u5xx_hal.h"
 #include <cstdio>
+#include "app/VoiceScreen.h"
+#include "display/Menu.h"
+#include "input/Input.h"
 #include "display/Display.h"
 #include "microphone/Microphone.h"
 #include "speaker/Speaker.h"
 
+// ===================== РАСПИНОВКА =====================
+// Менять подключение нужно только здесь.
+static const Pin DISPLAY_SDA = { GPIOB, GPIO_PIN_4 };
+static const Pin DISPLAY_SCL = { GPIOB, GPIO_PIN_5 };
+
+static const Pin MICROPHONE_IN = { GPIOA, GPIO_PIN_7 };
+static const Pin SPEAKER_OUT = { GPIOA, GPIO_PIN_4 };   // PA4 или PA5
+
+static const Input::Pins INPUT_PINS =
+{
+    { GPIOB, GPIO_PIN_6 },   // encod_push
+    { GPIOB, GPIO_PIN_7 },   // enc_tra
+    { GPIOB, GPIO_PIN_8 },   // enc_trb
+    { GPIOB, GPIO_PIN_3 },   // confirm
+    { GPIOB, GPIO_PIN_9 },   // back
+};
+// ======================================================
+
+static Input input;
+
 extern "C" void SysTick_Handler(void)
 {
     HAL_IncTick();
+    input.tick();
 }
 
 // Всё тактируется от внутреннего HSI 16 МГц.
@@ -32,69 +56,24 @@ static void configureClock()
 static Display display;
 static Microphone microphone;
 static Speaker speaker;
-static int16_t block[Microphone::BLOCK_SAMPLES];
+static Menu menu;
+static VoiceScreen voiceScreen(display, microphone, speaker);
 
-static_assert(Microphone::BLOCK_SAMPLES == Speaker::BLOCK_SAMPLES,
-    "block sizes differ");
-
-// 3 секунды записи: 150 блоков по 20 мс (48 КБ ОЗУ)
-static constexpr uint32_t RECORD_BLOCKS = 150;
-static int16_t recording[RECORD_BLOCKS][Microphone::BLOCK_SAMPLES];
-
-static void play(const int16_t(&samples)[Speaker::BLOCK_SAMPLES])
-{
-    while (!speaker.write(samples)) {}
-}
-
-static void waitPlaybackEnd()
-{
-    while (!speaker.isIdle()) {}
-    HAL_Delay(40);   // доиграть то, что уже в буфере DMA
-}
-
-// Сигнал 1 кГц длительностью 1 секунда: проверка динамика
-static void playTone()
-{
-    static const int16_t sine[8] =
-    { 0, 11314, 16000, 11314, 0, -11314, -16000, -11314 };
-
-    for (uint32_t i = 0; i < Speaker::BLOCK_SAMPLES; i++)
-    {
-        block[i] = sine[i % 8];
-    }
-
-    for (int i = 0; i < 50; i++)
-    {
-        play(block);
-    }
-
-    waitPlaybackEnd();
-}
-
-static void record()
-{
-    // Выбросить всё, что накопилось раньше
-    while (microphone.read(block)) {}
-
-    for (uint32_t i = 0; i < RECORD_BLOCKS; i++)
-    {
-        while (!microphone.read(recording[i])) {}
-    }
-}
+enum class Screen : uint8_t { Menu, Messages, Voice };
 
 int main()
 {
     HAL_Init();
     configureClock();
 
-    if (!display.begin())
+    if (!display.begin(DISPLAY_SDA, DISPLAY_SCL))
     {
         while (true) {}
     }
 
     display.showMessage("LORA RADIO", "Starting...");
 
-    if (!microphone.begin())
+    if (!microphone.begin(MICROPHONE_IN))
     {
         char errorBuffer[32];
 
@@ -108,28 +87,67 @@ int main()
         while (true) {}
     }
 
-    speaker.begin();
+    if (!speaker.begin(SPEAKER_OUT))
+    {
+        display.showMessage("SPEAKER ERROR", "Use PA4 or PA5");
+        while (true) {}
+    }
 
-    display.showMessage("SPEAKER TEST", "TONE 1 kHz");
-    playTone();
+    input.begin(INPUT_PINS);
 
-    // По кругу: записали 3 секунды, проиграли.
-    // Микрофон и динамик не работают одновременно, поэтому нет свиста.
+    Screen screen = Screen::Menu;
+    menu.draw(display);
+
     while (true)
     {
-        display.showMessage("GET READY", "...");
-        HAL_Delay(1000);
+        const Input::Event event = input.poll();
+        const bool select = event == Input::Event::Push ||
+                            event == Input::Event::Confirm;
 
-        display.showMessage("RECORDING", "Speak! 3 sec");
-        record();
-
-        display.showMessage("PLAYING", "Listen");
-
-        for (uint32_t i = 0; i < RECORD_BLOCKS; i++)
+        switch (screen)
         {
-            play(recording[i]);
+        case Screen::Menu:
+            if (event == Input::Event::Left || event == Input::Event::Right)
+            {
+                menu.move(event == Input::Event::Right ? 1 : -1);
+                menu.draw(display);
+            }
+            else if (select && menu.getSelected() == 0)
+            {
+                screen = Screen::Messages;
+                display.showMessage("LORA MESSAGES", "Coming soon");
+            }
+            else if (select)
+            {
+                screen = Screen::Voice;
+                voiceScreen.enter();
+            }
+            break;
+
+        case Screen::Messages:   // заглушка
+            if (event == Input::Event::Back)
+            {
+                screen = Screen::Menu;
+                menu.draw(display);
+            }
+            break;
+
+        case Screen::Voice:
+            if (!voiceScreen.handle(event))
+            {
+                screen = Screen::Menu;
+                menu.draw(display);
+                break;
+            }
+            voiceScreen.update();
+            break;
         }
 
-        waitPlaybackEnd();
+        // Пока запись не нужна, не копим блоки микрофона
+        if (screen != Screen::Voice)
+        {
+            int16_t unused[Microphone::BLOCK_SAMPLES];
+            while (microphone.read(unused)) {}
+        }
     }
 }

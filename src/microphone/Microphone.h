@@ -1,8 +1,8 @@
 #pragma once
 
-#include "stm32u5xx_hal.h"
+#include "../common/Pin.h"
 
-// MAX9814 -> PA7 (ADC1_IN12).
+// MAX9814 -> вход ADC1 (PA0..PA7, PB0, PB1, PC0..PC3).
 // TIM6 задаёт частоту дискретизации, GPDMA1 складывает отсчёты в кольцевой
 // буфер, в прерывании они превращаются в блоки 16-битного PCM по 20 мс.
 class Microphone
@@ -20,7 +20,7 @@ public:
         uint32_t samples;   // сколько отсчётов пришло
     };
 
-    bool begin();
+    bool begin(const Pin& input);
 
     // Забрать очередной блок PCM. false - готового блока пока нет.
     bool read(int16_t(&out)[BLOCK_SAMPLES]);
@@ -67,8 +67,7 @@ private:
     volatile uint32_t dmaErrors = 0;
     uint8_t errorStage = 0;
 
-    void initializeGPIO();
-    bool initializeADC();
+    bool initializeADC(uint32_t adcChannel);
     void initializeDMA();
     void initializeTimer();
     void processBlock(const uint16_t* input);

@@ -14,20 +14,45 @@ extern "C" void GPDMA1_Channel0_IRQHandler(void)
     }
 }
 
-void Microphone::initializeGPIO()
+namespace
 {
-    __HAL_RCC_GPIOA_CLK_ENABLE();
+    // Канал ADC1 для вывода; false - у вывода нет входа ADC1
+    bool findChannel(const Pin& input, uint32_t& channel)
+    {
+        struct Entry { GPIO_TypeDef* port; uint16_t pin; uint32_t channel; };
 
-    GPIO_InitTypeDef gpio = {};
+        static const Entry table[] =
+        {
+            { GPIOC, GPIO_PIN_0, ADC_CHANNEL_1 },
+            { GPIOC, GPIO_PIN_1, ADC_CHANNEL_2 },
+            { GPIOC, GPIO_PIN_2, ADC_CHANNEL_3 },
+            { GPIOC, GPIO_PIN_3, ADC_CHANNEL_4 },
+            { GPIOA, GPIO_PIN_0, ADC_CHANNEL_5 },
+            { GPIOA, GPIO_PIN_1, ADC_CHANNEL_6 },
+            { GPIOA, GPIO_PIN_2, ADC_CHANNEL_7 },
+            { GPIOA, GPIO_PIN_3, ADC_CHANNEL_8 },
+            { GPIOA, GPIO_PIN_4, ADC_CHANNEL_9 },
+            { GPIOA, GPIO_PIN_5, ADC_CHANNEL_10 },
+            { GPIOA, GPIO_PIN_6, ADC_CHANNEL_11 },
+            { GPIOA, GPIO_PIN_7, ADC_CHANNEL_12 },
+            { GPIOB, GPIO_PIN_0, ADC_CHANNEL_15 },
+            { GPIOB, GPIO_PIN_1, ADC_CHANNEL_16 },
+        };
 
-    gpio.Pin = GPIO_PIN_7;
-    gpio.Mode = GPIO_MODE_ANALOG;
-    gpio.Pull = GPIO_NOPULL;
+        for (const Entry& entry : table)
+        {
+            if (entry.port == input.port && entry.pin == input.pin)
+            {
+                channel = entry.channel;
+                return true;
+            }
+        }
 
-    HAL_GPIO_Init(GPIOA, &gpio);
+        return false;
+    }
 }
 
-bool Microphone::initializeADC()
+bool Microphone::initializeADC(uint32_t adcChannel)
 {
     // Без этого аналоговая часть остаётся изолированной и АЦП
     // не выставляет флаг готовности.
@@ -62,7 +87,7 @@ bool Microphone::initializeADC()
 
     ADC_ChannelConfTypeDef channel = {};
 
-    channel.Channel = ADC_CHANNEL_12;
+    channel.Channel = adcChannel;
     channel.Rank = ADC_REGULAR_RANK_1;
     channel.SamplingTime = ADC_SAMPLETIME_68CYCLES;
     channel.SingleDiff = ADC_SINGLE_ENDED;
@@ -134,11 +159,19 @@ void Microphone::initializeTimer()
     TIM6->CR1 = TIM_CR1_CEN;
 }
 
-bool Microphone::begin()
+bool Microphone::begin(const Pin& input)
 {
-    initializeGPIO();
+    uint32_t adcChannel = 0;
 
-    if (!initializeADC())
+    if (!findChannel(input, adcChannel))
+    {
+        errorStage = 5;   // на этом выводе нет ADC1
+        return false;
+    }
+
+    input.configure(GPIO_MODE_ANALOG);
+
+    if (!initializeADC(adcChannel))
     {
         return false;
     }
