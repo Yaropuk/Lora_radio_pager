@@ -8,12 +8,35 @@ extern "C" void SysTick_Handler(void)
     HAL_IncTick();
 }
 
+// Всё тактируется от внутреннего HSI 16 МГц.
+// Регистрами: HAL_RCC_OscConfig требует stm32u5xx_hal_pwr_ex.c,
+// которого в проекте нет.
+static void configureClock()
+{
+    SET_BIT(RCC->CR, RCC_CR_HSION);
+    while (!READ_BIT(RCC->CR, RCC_CR_HSIRDY)) {}
+
+    // Выше 12 МГц при напряжении по умолчанию нужен один такт ожидания
+    __HAL_FLASH_SET_LATENCY(FLASH_LATENCY_1);
+    while (__HAL_FLASH_GET_LATENCY() != FLASH_LATENCY_1) {}
+
+    MODIFY_REG(RCC->CFGR1, RCC_CFGR1_SW, RCC_CFGR1_SW_0);   // SYSCLK = HSI16
+    while (READ_BIT(RCC->CFGR1, RCC_CFGR1_SWS) != RCC_CFGR1_SWS_0) {}
+
+    SystemCoreClock = HSI_VALUE;
+    HAL_InitTick(TICK_INT_PRIORITY);
+}
+
+// Объекты с буферами держим вне стека (стек всего 1 КБ)
+static Display display;
+static Microphone microphone;
+static int16_t block[Microphone::BLOCK_SAMPLES];
+
 int main()
 {
     HAL_Init();
 
-    Display display;
-    Microphone microphone;
+    configureClock();
 
     if (!display.begin())
     {
@@ -26,8 +49,8 @@ int main()
     {
         char errorBuffer[32];
 
-        snprintf(errorBuffer, sizeof(errorBuffer),
-            "ST:%lu CR:%08lX",
+        snprintf(errorBuffer, sizeof(errorBuffer), "%u ST:%lu CR:%08lX",
+            microphone.getErrorStage(),
             static_cast<unsigned long>(microphone.getAdcState()),
             static_cast<unsigned long>(microphone.getAdcCR()));
 
@@ -36,58 +59,63 @@ int main()
         while (true) {}
     }
 
-    uint32_t lastDisplayUpdate = 0;
+    uint32_t lastDisplayUpdate = HAL_GetTick();
+    uint32_t rateStart = lastDisplayUpdate;
+    uint32_t rateSamples = 0;
+    uint32_t sampleRate = 0;
 
     while (true)
     {
-        if (!microphone.update())
+        // Здесь позже будет передача блока в динамик или в радио
+        while (microphone.read(block)) {}
+
+        const uint32_t now = HAL_GetTick();
+
+        if (now - lastDisplayUpdate < 100)
         {
-            display.showMessage("MICROPHONE", "READ ERROR");
-            while (true) {}
+            continue;
+        }
+        lastDisplayUpdate = now;
+
+        const Microphone::Stats stats = microphone.takeStats();
+
+        rateSamples += stats.samples;
+
+        if (now - rateStart >= 1000)
+        {
+            sampleRate = rateSamples * 1000 / (now - rateStart);
+            rateSamples = 0;
+            rateStart = now;
         }
 
-        uint32_t now = HAL_GetTick();
+        const uint32_t peakToPeak =
+            stats.samples ? stats.maximum - stats.minimum : 0;
 
-        if (now - lastDisplayUpdate >= 100)
-        {
-            lastDisplayUpdate = now;
+        // 2 В размаха MAX9814 при 3,3 В и 14 битах - около 9900 единиц
+        uint32_t level = peakToPeak * 100 / 9900;
+        if (level > 100) level = 100;
 
-            char buffer[24];
+        char buffer[24];
 
-            display.clear();
+        display.clear();
+        display.drawTextCentered(10, "MICROPHONE");
+        display.drawLine(0, 13, 127, 13);
 
-            display.drawTextCentered(12, "MICROPHONE");
-            display.drawLine(0, 17, 127, 17);
+        snprintf(buffer, sizeof(buffer), "PP:%lu  %lu%%",
+            static_cast<unsigned long>(peakToPeak),
+            static_cast<unsigned long>(level));
+        display.drawText(2, 25, buffer);
 
-            snprintf(
-                buffer,
-                sizeof(buffer),
-                "LEVEL: %u%%",
-                microphone.getLevel()
-            );
+        display.drawProgressBar(2, 28, 124, 10, static_cast<int>(level));
 
-            display.drawText(5, 32, buffer);
+        snprintf(buffer, sizeof(buffer), "DC:%u", stats.dc);
+        display.drawText(2, 50, buffer);
 
-            display.drawFrame(5, 39, 118, 13);
+        snprintf(buffer, sizeof(buffer), "FS:%lu ERR:%lu",
+            static_cast<unsigned long>(sampleRate),
+            static_cast<unsigned long>(microphone.getDmaErrors()));
+        display.drawText(2, 62, buffer);
 
-            display.drawProgressBar(
-                5,
-                39,
-                118,
-                13,
-                microphone.getLevel()
-            );
-
-            snprintf(
-                buffer,
-                sizeof(buffer),
-                "RAW: %u",
-                microphone.getRawLevel()
-            );
-
-            display.drawText(5, 62, buffer);
-
-            display.send();
-        }
+        display.send();
     }
 }

@@ -1,15 +1,20 @@
 #include "Microphone.h"
+#include <cstring>
 
-Microphone::Microphone()
-    : rawLevel(0),
-    level(0),
-    errorStage(0),
-    halError(0)
+namespace
 {
-    hadc = {};
+    Microphone* activeMicrophone = nullptr;
 }
 
-bool Microphone::initializeGPIO()
+extern "C" void GPDMA1_Channel0_IRQHandler(void)
+{
+    if (activeMicrophone != nullptr)
+    {
+        activeMicrophone->handleDmaInterrupt();
+    }
+}
+
+void Microphone::initializeGPIO()
 {
     __HAL_RCC_GPIOA_CLK_ENABLE();
 
@@ -20,38 +25,38 @@ bool Microphone::initializeGPIO()
     gpio.Pull = GPIO_NOPULL;
 
     HAL_GPIO_Init(GPIOA, &gpio);
-
-    return true;
 }
 
 bool Microphone::initializeADC()
 {
+    // Без этого аналоговая часть остаётся изолированной и АЦП
+    // не выставляет флаг готовности.
+    __HAL_RCC_PWR_CLK_ENABLE();
+    SET_BIT(PWR->SVMCR, PWR_SVMCR_ASV);
+
     __HAL_RCC_ADC12_CLK_ENABLE();
 
     hadc.Instance = ADC1;
 
-    hadc.Init.ClockPrescaler = ADC_CLOCK_ASYNC_DIV2;
+    hadc.Init.ClockPrescaler = ADC_CLOCK_ASYNC_DIV2;   // 16 МГц / 2
     hadc.Init.Resolution = ADC_RESOLUTION_14B;
     hadc.Init.GainCompensation = 0;
     hadc.Init.ScanConvMode = ADC_SCAN_DISABLE;
-    hadc.Init.DataAlign = ADC_DATAALIGN_RIGHT;
     hadc.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
     hadc.Init.LowPowerAutoWait = DISABLE;
     hadc.Init.LowPowerAutoPowerOff = DISABLE;
     hadc.Init.ContinuousConvMode = DISABLE;
     hadc.Init.NbrOfConversion = 1;
     hadc.Init.DiscontinuousConvMode = DISABLE;
-    hadc.Init.ExternalTrigConv = ADC_SOFTWARE_START;
-    hadc.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_NONE;
-    hadc.Init.DMAContinuousRequests = DISABLE;
-    hadc.Init.Overrun = ADC_OVR_DATA_PRESERVED;
+    hadc.Init.ExternalTrigConv = ADC_EXTERNALTRIG_T6_TRGO;
+    hadc.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_RISING;
+    hadc.Init.Overrun = ADC_OVR_DATA_OVERWRITTEN;
     hadc.Init.OversamplingMode = DISABLE;
-    hadc.Init.ConversionDataManagement = ADC_CONVERSIONDATA_DR;
+    hadc.Init.ConversionDataManagement = ADC_CONVERSIONDATA_DMA_CIRCULAR;
 
     if (HAL_ADC_Init(&hadc) != HAL_OK)
     {
         errorStage = 1;
-        halError = hadc.ErrorCode;
         return false;
     }
 
@@ -59,7 +64,7 @@ bool Microphone::initializeADC()
 
     channel.Channel = ADC_CHANNEL_12;
     channel.Rank = ADC_REGULAR_RANK_1;
-    channel.SamplingTime = ADC_SAMPLETIME_391CYCLES;
+    channel.SamplingTime = ADC_SAMPLETIME_68CYCLES;
     channel.SingleDiff = ADC_SINGLE_ENDED;
     channel.OffsetNumber = ADC_OFFSET_NONE;
     channel.Offset = 0;
@@ -67,116 +72,191 @@ bool Microphone::initializeADC()
     if (HAL_ADC_ConfigChannel(&hadc, &channel) != HAL_OK)
     {
         errorStage = 2;
-        halError = hadc.ErrorCode;
         return false;
     }
 
-    if (HAL_ADCEx_Calibration_Start(
-        &hadc,
-        ADC_CALIB_OFFSET,
-        ADC_SINGLE_ENDED
-    ) != HAL_OK)
+    if (HAL_ADCEx_Calibration_Start(&hadc, ADC_CALIB_OFFSET,
+        ADC_SINGLE_ENDED) != HAL_OK)
     {
         errorStage = 3;
-        halError = hadc.ErrorCode;
         return false;
     }
 
     return true;
 }
 
+// GPDMA1, канал 0: ADC1->DR -> dmaBuffer по кругу.
+// Настраивается регистрами, чтобы не тянуть в проект HAL DMA.
+void Microphone::initializeDMA()
+{
+    __HAL_RCC_GPDMA1_CLK_ENABLE();
+
+    DMA_Channel_TypeDef* dma = GPDMA1_Channel0;
+
+    const uint32_t nodeAddress = reinterpret_cast<uint32_t>(&node);
+    const uint32_t link = (nodeAddress & DMA_CLLR_LA) |
+        DMA_CLLR_UB1 | DMA_CLLR_UDA | DMA_CLLR_ULL;
+
+    node.br1 = sizeof(dmaBuffer);
+    node.dar = reinterpret_cast<uint32_t>(dmaBuffer);
+    node.llr = link;
+
+    // 16 бит -> 16 бит, увеличивается только адрес приёмника
+    dma->CTR1 = DMA_CTR1_SDW_LOG2_0 | DMA_CTR1_DDW_LOG2_0 | DMA_CTR1_DINC;
+    dma->CTR2 = GPDMA1_REQUEST_ADC1;
+    dma->CBR1 = node.br1;
+    dma->CSAR = reinterpret_cast<uint32_t>(&hadc.Instance->DR);
+    dma->CDAR = node.dar;
+    dma->CLBAR = nodeAddress & DMA_CLBAR_LBA;
+    dma->CLLR = link;
+
+    HAL_NVIC_SetPriority(GPDMA1_Channel0_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(GPDMA1_Channel0_IRQn);
+
+    __DSB();
+
+    // Прерывания: половина буфера, весь буфер, ошибки
+    dma->CCR = DMA_CCR_HTIE | DMA_CCR_TCIE |
+        DMA_CCR_DTEIE | DMA_CCR_ULEIE | DMA_CCR_USEIE;
+    SET_BIT(dma->CCR, DMA_CCR_EN);
+}
+
+// TIM6: событие обновления 8000 раз в секунду запускает АЦП
+void Microphone::initializeTimer()
+{
+    __HAL_RCC_TIM6_CLK_ENABLE();
+
+    // Делители шин равны 1, поэтому таймер тактируется как ядро
+    TIM6->PSC = 0;
+    TIM6->ARR = SystemCoreClock / SAMPLE_RATE - 1;
+    TIM6->EGR = TIM_EGR_UG;
+    TIM6->CR2 = TIM_CR2_MMS_1;   // TRGO = update
+    TIM6->CR1 = TIM_CR1_CEN;
+}
+
 bool Microphone::begin()
 {
-    if (!initializeGPIO())
-    {
-        return false;
-    }
+    initializeGPIO();
 
     if (!initializeADC())
     {
         return false;
     }
 
-    return true;
-}
+    activeMicrophone = this;
+    initializeDMA();
 
-bool Microphone::update()
-{
-    uint16_t minimum = 0xFFFF;
-    uint16_t maximum = 0;
-
-    for (uint32_t i = 0; i < SAMPLE_COUNT; i++)
+    // АЦП ждёт запусков от таймера
+    if (HAL_ADC_Start(&hadc) != HAL_OK)
     {
-        if (HAL_ADC_Start(&hadc) != HAL_OK)
-        {
-            return false;
-        }
-
-        if (HAL_ADC_PollForConversion(&hadc, 10) != HAL_OK)
-        {
-            HAL_ADC_Stop(&hadc);
-            return false;
-        }
-
-        uint16_t sample = static_cast<uint16_t>(
-            HAL_ADC_GetValue(&hadc)
-            );
-
-        HAL_ADC_Stop(&hadc);
-
-        if (sample < minimum)
-        {
-            minimum = sample;
-        }
-
-        if (sample > maximum)
-        {
-            maximum = sample;
-        }
+        errorStage = 4;
+        return false;
     }
 
-    rawLevel = maximum - minimum;
-
-    // Первоначальный масштаб. Позже подстроим по реальным показаниям.
-    constexpr uint16_t MAX_AMPLITUDE = 1800;
-
-    uint32_t scaled =
-        (static_cast<uint32_t>(rawLevel) * 100) / MAX_AMPLITUDE;
-
-    if (scaled > 100)
-    {
-        scaled = 100;
-    }
-
-    level = static_cast<uint8_t>(scaled);
+    initializeTimer();
 
     return true;
 }
 
-uint8_t Microphone::getLevel() const
+void Microphone::handleDmaInterrupt()
 {
-    return level;
+    DMA_Channel_TypeDef* dma = GPDMA1_Channel0;
+    const uint32_t status = dma->CSR;
+
+    if (status & (DMA_CSR_DTEF | DMA_CSR_ULEF | DMA_CSR_USEF))
+    {
+        dma->CFCR = DMA_CFCR_DTEF | DMA_CFCR_ULEF | DMA_CFCR_USEF;
+        dmaErrors = dmaErrors + 1;
+    }
+
+    if (status & DMA_CSR_HTF)
+    {
+        dma->CFCR = DMA_CFCR_HTF;
+        processBlock(&dmaBuffer[0]);
+    }
+
+    if (status & DMA_CSR_TCF)
+    {
+        dma->CFCR = DMA_CFCR_TCF;
+        processBlock(&dmaBuffer[BLOCK_SAMPLES]);
+    }
 }
 
-uint16_t Microphone::getRawLevel() const
+void Microphone::processBlock(const uint16_t* input)
 {
-    return rawLevel;
+    if (dcAccumulator < 0)
+    {
+        dcAccumulator = static_cast<int32_t>(input[0]) << 8;
+    }
+
+    const uint32_t next = (head + 1) % QUEUE_BLOCKS;
+    const bool full = (next == tail);
+
+    uint16_t minimum = statMinimum;
+    uint16_t maximum = statMaximum;
+
+    for (uint32_t i = 0; i < BLOCK_SAMPLES; i++)
+    {
+        const uint16_t raw = input[i];
+
+        if (raw < minimum) minimum = raw;
+        if (raw > maximum) maximum = raw;
+
+        // Убираем постоянную составляющую (около 1,25 В у MAX9814)
+        const int32_t sample = static_cast<int32_t>(raw) - (dcAccumulator >> 8);
+        dcAccumulator += sample;
+
+        if (!full)
+        {
+            // 14 бит -> 16 бит с ограничением
+            queue[head][i] = static_cast<int16_t>(__SSAT(sample * 4, 16));
+        }
+    }
+
+    statMinimum = minimum;
+    statMaximum = maximum;
+    statSamples = statSamples + BLOCK_SAMPLES;
+
+    if (full)
+    {
+        droppedBlocks = droppedBlocks + 1;
+    }
+    else
+    {
+        __DMB();
+        head = next;
+    }
 }
 
-uint8_t Microphone::getErrorStage() const
+bool Microphone::read(int16_t(&out)[BLOCK_SAMPLES])
 {
-    return errorStage;
+    if (tail == head)
+    {
+        return false;
+    }
+
+    __DMB();
+    std::memcpy(out, queue[tail], sizeof(out));
+    __DMB();
+    tail = (tail + 1) % QUEUE_BLOCKS;
+
+    return true;
 }
 
-uint32_t Microphone::getHalError() const
+Microphone::Stats Microphone::takeStats()
 {
-    return halError;
-}
-uint32_t Microphone::getAdcCR() const
-{
-    return hadc.Instance->CR;
-}
-uint32_t Microphone::getAdcState() const
-{
-    return hadc.State;
+    Stats stats;
+
+    __disable_irq();
+    stats.minimum = statMinimum;
+    stats.maximum = statMaximum;
+    stats.samples = statSamples;
+    stats.dc = dcAccumulator < 0
+        ? 0 : static_cast<uint16_t>(dcAccumulator >> 8);
+    statMinimum = 0xFFFF;
+    statMaximum = 0;
+    statSamples = 0;
+    __enable_irq();
+
+    return stats;
 }
