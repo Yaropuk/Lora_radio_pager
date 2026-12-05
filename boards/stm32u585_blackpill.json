@@ -1,0 +1,36 @@
+{
+    "build": {
+        "core": "stm32",
+        "cpu": "cortex-m33",
+        "mcu": "stm32u585ciu6",
+        "board": "GENERIC_U585CIUX",
+        "extra_flags": "-DSTM32U5 -DSTM32U5xx -DSTM32U585xx",
+        "f_cpu": "160000000L",
+        "product_line": "STM32U585xx",
+        "variant": "STM32U5xx/U575C(G-I)(T-U)_U585CI(T-U)"
+    },
+    "frameworks": [
+        "stm32cube"
+    ],
+    "platforms": [
+        "ststm32"
+    ],
+    "name": "WeAct Studio STM32U585CIU6 Black Pill",
+    "url": "https://github.com/WeActStudio/WeActStudio.STM32U585Cx_CoreBoard",
+    "vendor": "WeAct Studio",
+    "upload": {
+        "maximum_size": 2097152,
+        "maximum_ram_size": 804864,
+        "protocol": "dfu",
+        "protocols": [
+            "dfu",
+            "stlink"
+        ]
+    },
+    "debug": {
+        "default_tools": [
+            "stlink"
+        ],
+        "openocd_target": "stm32u5x"
+    }
+}

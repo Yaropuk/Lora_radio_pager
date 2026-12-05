@@ -1,17 +1,37 @@
+
+#include "stm32u5xx_hal.h"
+#include "display/Display.h"
+
+extern "C" void SysTick_Handler(void)
+{
+    HAL_IncTick();
+}
+
 int main()
 {
     HAL_Init();
-    SystemClock_Config();
 
-    Board::init();
-    Pager pager;
-    pager.init();
+    Display display;
 
-    for (;;) {
-        pager.pollEncoder();
-        pager.pollRadio();
-        pager.processAudioBuffers();
-        pager.processEvents();
-        pager.updateDisplayIfNeeded();
+    if (!display.begin())
+    {
+        while (true) {}
+    }
+
+    display.clear();
+
+    display.drawTextCentered(14, "LORA RADIO");
+    display.drawLine(0, 20, 127, 20);
+
+    display.drawText(5, 35, "DISPLAY READY");
+
+    display.drawFrame(5, 43, 118, 12);
+    display.drawProgressBar(5, 43, 118, 12, 75);
+
+    display.send();
+
+    while (true)
+    {
+        // Основной цикл приложения
     }
 }
