@@ -39,7 +39,7 @@ public:
     void handleDmaInterrupt();
 
 private:
-    static constexpr uint32_t QUEUE_BLOCKS = 16;     // запас 320 мс
+    static constexpr uint32_t QUEUE_BLOCKS = 64;     // запас 1,3 с
 
     // Элемент связанного списка GPDMA (для кольцевого режима)
     struct DmaNode

@@ -129,7 +129,42 @@ void Display::send()
     if (!initialized)
         return;
 
+    pending = false;
+    again = false;
     u8g2_SendBuffer(&u8g2);
+}
+
+void Display::requestSend()
+{
+    if (!initialized)
+        return;
+
+    if (pending)
+    {
+        again = true;   // перерисуем после текущей отправки
+    }
+    else
+    {
+        pending = true;
+        nextRow = 0;
+    }
+}
+
+void Display::step()
+{
+    if (!pending)
+        return;
+
+    // Одна строка тайлов: 16 тайлов по 8 байт
+    u8x8_DrawTile(u8g2_GetU8x8(&u8g2), 0, nextRow, 16,
+        u8g2_GetBufferPtr(&u8g2) + nextRow * 128);
+
+    if (++nextRow >= 8)
+    {
+        pending = again;
+        again = false;
+        nextRow = 0;
+    }
 }
 
 void Display::setFont(const uint8_t* font)

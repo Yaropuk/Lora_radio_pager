@@ -25,7 +25,7 @@ public:
     void handleDmaInterrupt();
 
 private:
-    static constexpr uint32_t QUEUE_BLOCKS = 16;     // запас, пока рисуется экран
+    static constexpr uint32_t QUEUE_BLOCKS = 64;     // запас 1,3 с
     static constexpr uint16_t MIDPOINT = 2048;       // середина 12-битного ЦАП
 
     // Элемент связанного списка GPDMA (для кольцевого режима)

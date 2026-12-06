@@ -138,5 +138,5 @@ void VoiceScreen::draw()
     display.drawProgressBar(2, 34, 124, 12,
         static_cast<int>(current * 100 / total));
     display.drawTextCentered(61, hint);
-    display.send();
+    display.requestSend();
 }

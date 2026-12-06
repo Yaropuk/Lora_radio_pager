@@ -1,13 +1,12 @@
 #pragma once
 
-#include "../display/Display.h"
-#include "../input/Input.h"
+#include "AppScreen.h"
 #include "../microphone/Microphone.h"
 #include "../speaker/Speaker.h"
 
 // Запись голосового и немедленное воспроизведение.
 // Не блокирует: update() вызывается из главного цикла.
-class VoiceScreen
+class VoiceScreen : public AppScreen
 {
 public:
     // 20 с по 16 КБ/с = 320 КБ из 768 КБ ОЗУ. Остальное - запас
@@ -17,12 +16,12 @@ public:
     VoiceScreen(Display& display, Microphone& microphone, Speaker& speaker)
         : display(display), microphone(microphone), speaker(speaker) {}
 
-    void enter();
+    void enter() override;
 
     // false - пользователь выходит в меню
-    bool handle(Input::Event event);
+    bool handle(Input::Event event) override;
 
-    void update();
+    void update() override;
 
 private:
     static constexpr uint32_t BLOCKS_PER_SECOND =

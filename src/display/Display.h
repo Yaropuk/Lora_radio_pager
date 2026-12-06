@@ -15,7 +15,11 @@ public:
 
     // Управление буфером
     void clear();
-    void send();
+    void send();             // целиком, блокирует (около 0,3 с)
+
+    // Отправка по одной строке из 8 за вызов step(): звук не прерывается.
+    void requestSend();
+    void step();
 
     // Текст
     void setFont(const uint8_t* font);
@@ -50,6 +54,9 @@ private:
     u8g2_t u8g2;
 
     bool initialized;
+    bool pending = false;
+    bool again = false;
+    uint8_t nextRow = 0;
 
     void delayMicroseconds(uint32_t us);
 };

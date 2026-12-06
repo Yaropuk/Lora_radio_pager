@@ -1,6 +1,12 @@
 #include "stm32u5xx_hal.h"
 #include <cstdio>
+#include "app/ConnectionScreen.h"
+#include "app/RadioTestScreen.h"
+#include "app/ScannerScreen.h"
+#include "app/StubScreen.h"
 #include "app/VoiceScreen.h"
+#include "radio/Sx1278.h"
+#include "settings/Settings.h"
 #include "display/Menu.h"
 #include "input/Input.h"
 #include "display/Display.h"
@@ -22,6 +28,18 @@ static const Input::Pins INPUT_PINS =
     { GPIOB, GPIO_PIN_8 },   // enc_trb
     { GPIOB, GPIO_PIN_3 },   // confirm
     { GPIOB, GPIO_PIN_9 },   // back
+};
+
+// Ra-02 (SPI программный, пины любые)
+static const Sx1278::Pins RADIO_PINS =
+{
+    { GPIOB, GPIO_PIN_13 },   // SCK
+    { GPIOB, GPIO_PIN_14 },   // MISO
+    { GPIOB, GPIO_PIN_15 },   // MOSI
+    { GPIOB, GPIO_PIN_12 },   // NSS
+    { GPIOB, GPIO_PIN_0 },    // RST
+    { GPIOB, GPIO_PIN_1 },    // DIO0
+    { GPIOB, GPIO_PIN_2 },    // DIO1
 };
 // ======================================================
 
@@ -58,8 +76,20 @@ static Microphone microphone;
 static Speaker speaker;
 static Menu menu;
 static VoiceScreen voiceScreen(display, microphone, speaker);
+static SettingsStore settings;
+static Sx1278 radio;
+static StubScreen walkieScreen(display, "WALKIE-TALKIE", "Coming soon");
+static StubScreen messagesScreen(display, "LORA MESSAGES", "Coming soon");
+static ConnectionScreen connectionScreen(display, settings);
+static RadioTestScreen radioTestScreen(display, radio, RADIO_PINS, settings);
+static ScannerScreen scannerScreen(display, radio, RADIO_PINS);
 
-enum class Screen : uint8_t { Menu, Messages, Voice };
+// Порядок как в Menu.cpp
+static AppScreen* const screens[Menu::ITEM_COUNT] =
+{
+    &walkieScreen, &messagesScreen, &voiceScreen,
+    &connectionScreen, &radioTestScreen, &scannerScreen
+};
 
 int main()
 {
@@ -93,61 +123,47 @@ int main()
         while (true) {}
     }
 
+    settings.load();
     input.begin(INPUT_PINS);
 
-    Screen screen = Screen::Menu;
+    AppScreen* active = nullptr;
     menu.draw(display);
 
     while (true)
     {
         const Input::Event event = input.poll();
-        const bool select = event == Input::Event::Push ||
-                            event == Input::Event::Confirm;
 
-        switch (screen)
+        if (active == nullptr)
         {
-        case Screen::Menu:
             if (event == Input::Event::Left || event == Input::Event::Right)
             {
                 menu.move(event == Input::Event::Right ? 1 : -1);
                 menu.draw(display);
             }
-            else if (select && menu.getSelected() == 0)
+            else if (event == Input::Event::Push ||
+                     event == Input::Event::Confirm)
             {
-                screen = Screen::Messages;
-                display.showMessage("LORA MESSAGES", "Coming soon");
+                active = screens[menu.getSelected()];
+                active->enter();
             }
-            else if (select)
-            {
-                screen = Screen::Voice;
-                voiceScreen.enter();
-            }
-            break;
-
-        case Screen::Messages:   // заглушка
-            if (event == Input::Event::Back)
-            {
-                screen = Screen::Menu;
-                menu.draw(display);
-            }
-            break;
-
-        case Screen::Voice:
-            if (!voiceScreen.handle(event))
-            {
-                screen = Screen::Menu;
-                menu.draw(display);
-                break;
-            }
-            voiceScreen.update();
-            break;
+        }
+        else if (active->handle(event))
+        {
+            active->update();
+        }
+        else
+        {
+            active = nullptr;
+            menu.draw(display);
         }
 
         // Пока запись не нужна, не копим блоки микрофона
-        if (screen != Screen::Voice)
+        if (active != &voiceScreen)
         {
             int16_t unused[Microphone::BLOCK_SAMPLES];
             while (microphone.read(unused)) {}
         }
+
+        display.step();
     }
 }

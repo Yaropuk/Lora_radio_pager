@@ -8,24 +8,28 @@ void Menu::move(int delta)
 void Menu::draw(Display& display) const
 {
     static const char* const items[ITEM_COUNT] =
-        { "LoRa messages", "Voice record" };
+    {
+        "Walkie-talkie", "LoRa messages", "Voice record",
+        "Connection", "Radio test", "Spectrum"
+    };
+
+    if (selected < top) top = selected;
+    if (selected >= top + VISIBLE) top = selected - VISIBLE + 1;
 
     display.clear();
-    display.drawTextCentered(11, "MENU");
-    display.drawLine(0, 15, Display::WIDTH - 1, 15);
 
-    for (int i = 0; i < ITEM_COUNT; i++)
+    for (int row = 0; row < VISIBLE; row++)
     {
-        const int y = 32 + i * 18;
+        const int item = top + row;
+        const int y = 12 + row * 15;
 
-        if (i == selected)
+        if (item == selected)
         {
-            display.drawFrame(0, y - 12, Display::WIDTH, 17);
-            display.drawText(4, y, ">");
+            display.drawFrame(0, y - 11, Display::WIDTH, 15);
         }
 
-        display.drawText(16, y, items[i]);
+        display.drawText(6, y, items[item]);
     }
 
-    display.send();
+    display.requestSend();
 }
