@@ -1,0 +1,10 @@
+{
+  "name": "codec2",
+  "version": "1.3.0-git472818e",
+  "description": "Minimal Codec2 build for voice messages (mode 2400)",
+  "build": {
+    "includeDir": "src",
+    "srcDir": "src",
+    "flags": ["-D__EMBEDDED__", "-Wno-unused-function"]
+  }
+}

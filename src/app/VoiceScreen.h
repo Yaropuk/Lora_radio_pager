@@ -3,47 +3,67 @@
 #include "AppScreen.h"
 #include "../microphone/Microphone.h"
 #include "../speaker/Speaker.h"
+#include "../service/PagerService.h"
 
-// Запись голосового и немедленное воспроизведение.
-// Не блокирует: update() вызывается из главного цикла.
+extern "C" {
+#include "codec2.h"
+}
+
+// Голосовые сообщения: PCM 8 кГц -> Codec2 2400 -> LoRa -> Codec2 -> PCM.
+// Push: запись/стоп, Confirm: отправить, Right: принятое, Left: локальное.
 class VoiceScreen : public AppScreen
 {
 public:
-    // 20 с по 16 КБ/с = 320 КБ из 768 КБ ОЗУ. Остальное - запас
-    // под радио, сжатие звука и интерфейс.
     static constexpr uint32_t MAX_SECONDS = 20;
 
-    VoiceScreen(Display& display, Microphone& microphone, Speaker& speaker)
-        : display(display), microphone(microphone), speaker(speaker) {}
+    VoiceScreen(Display& display, Microphone& microphone, Speaker& speaker,
+                PagerService& service)
+        : display(display), microphone(microphone), speaker(speaker), service(service) {}
 
     void enter() override;
-
-    // false - пользователь выходит в меню
     bool handle(Input::Event event) override;
-
     void update() override;
 
 private:
     static constexpr uint32_t BLOCKS_PER_SECOND =
         Microphone::SAMPLE_RATE / Microphone::BLOCK_SAMPLES;
     static constexpr uint32_t MAX_BLOCKS = MAX_SECONDS * BLOCKS_PER_SECOND;
+    static_assert(Microphone::BLOCK_SAMPLES == 160, "Codec2 2400 uses 160 samples");
+    static_assert(MAX_BLOCKS == PagerProtocol::MAX_VOICE_FRAMES);
 
-    enum class State : uint8_t { Idle, Recording, Playing };
+    enum class State : uint8_t
+    {
+        Idle, Recording, Encoding, Playing, DecodingLocal, DecodingRemote, Sending
+    };
 
     Display& display;
     Microphone& microphone;
     Speaker& speaker;
+    PagerService& service;
 
     State state = State::Idle;
-    uint32_t length = 0;     // записано блоков
-    uint32_t position = 0;   // проиграно блоков
+    uint32_t length = 0;       // локальных PCM/Codec2 блоков
+    uint32_t playLength = 0;
+    uint32_t position = 0;
+    uint32_t encodedFrames = 0;
+    uint32_t decodePosition = 0;
+    uint32_t decodeTotal = 0;
     uint32_t lastDraw = 0;
+    bool encodedReady = false;
+    bool pcmLocal = true;
+    CODEC2* codec = nullptr;
 
     int16_t recording[MAX_BLOCKS][Microphone::BLOCK_SAMPLES] = {};
+    uint8_t encoded[PagerProtocol::MAX_VOICE_BYTES] = {};
+    uint8_t remoteEncoded[PagerProtocol::MAX_VOICE_BYTES] = {};
 
     void startRecording();
+    void startEncoding();
     void startPlayback();
+    void startDecoding(bool remote);
+    void sendLocal();
     void stop();
     void discardMicrophone();
+    void destroyCodec();
     void draw();
 };

@@ -1,0 +1,5 @@
+#pragma once
+#define CODEC2_VERSION_MAJOR 1
+#define CODEC2_VERSION_MINOR 3
+#define CODEC2_VERSION_PATCH 0
+#define CODEC2_VERSION "1.3.0"
