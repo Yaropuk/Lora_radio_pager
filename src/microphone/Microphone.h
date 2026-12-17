@@ -27,6 +27,16 @@ public:
 
     Stats takeStats();
 
+    // Лёгкая очистка PCM: high-pass и адаптивный noise gate. Включена по умолчанию.
+    void setNoiseReduction(bool enabled)
+    {
+        noiseReductionEnabled = enabled;
+        highPassInput = highPassOutput = 0;
+        gainQ8 = 256;
+        quietBlocks = 0;
+    }
+    bool noiseReduction() const { return noiseReductionEnabled; }
+
     uint32_t getDroppedBlocks() const { return droppedBlocks; }
     uint32_t getDmaErrors() const { return dmaErrors; }
 
@@ -59,6 +69,12 @@ private:
     volatile uint32_t tail = 0;   // читает основной цикл
 
     int32_t dcAccumulator = -1;
+    bool noiseReductionEnabled = true;
+    int32_t highPassInput = 0;
+    int32_t highPassOutput = 0;
+    uint32_t noiseFloor = 128;
+    int32_t gainQ8 = 256;
+    uint8_t quietBlocks = 0;
     volatile uint16_t statMinimum = 0xFFFF;
     volatile uint16_t statMaximum = 0;
     volatile uint32_t statSamples = 0;

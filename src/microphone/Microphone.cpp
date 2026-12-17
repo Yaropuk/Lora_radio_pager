@@ -227,6 +227,7 @@ void Microphone::processBlock(const uint16_t* input)
 
     uint16_t minimum = statMinimum;
     uint16_t maximum = statMaximum;
+    uint32_t levelAccumulator = 0;
 
     for (uint32_t i = 0; i < BLOCK_SAMPLES; i++)
     {
@@ -238,11 +239,54 @@ void Microphone::processBlock(const uint16_t* input)
         // Убираем постоянную составляющую (около 1,25 В у MAX9814)
         const int32_t sample = static_cast<int32_t>(raw) - (dcAccumulator >> 8);
         dcAccumulator += sample;
+        int32_t cleaned = __SSAT(sample * 4, 16);
+
+        if (noiseReductionEnabled)
+        {
+            // Мягкий high-pass около 45 Гц: убирает только гул и инфранизкие
+            // частоты, не затрагивая тембр речи заметным образом.
+            const int32_t filtered = ((highPassOutput * 247) >> 8) +
+                cleaned - highPassInput;
+            highPassInput = cleaned;
+            highPassOutput = filtered;
+            cleaned = filtered;
+        }
+
+        levelAccumulator += static_cast<uint32_t>(cleaned < 0 ? -cleaned : cleaned);
+        if (!full) queue[head][i] = static_cast<int16_t>(__SSAT(cleaned, 16));
+    }
+
+    if (noiseReductionEnabled)
+    {
+        const uint32_t level = levelAccumulator / BLOCK_SAMPLES;
+        const uint32_t threshold = noiseFloor + (noiseFloor >> 1) + 32;
+
+        // Gate срабатывает только после 160 мс непрерывной тишины. Короткие
+        // паузы и тихие окончания слов больше не вызывают прерывание звука.
+        if (level < threshold)
+        {
+            if (quietBlocks < 8) quietBlocks++;
+        }
+        else
+        {
+            quietBlocks = 0;
+        }
+        const int32_t targetGain = quietBlocks >= 8 ? 192 : 256;
+
+        // Медленная адаптация уровня фона, без подстройки под громкую речь.
+        if (level < noiseFloor * 4)
+            noiseFloor = (noiseFloor * 63 + level + 32) >> 6;
 
         if (!full)
         {
-            // 14 бит -> 16 бит с ограничением
-            queue[head][i] = static_cast<int16_t>(__SSAT(sample * 4, 16));
+            for (uint32_t i = 0; i < BLOCK_SAMPLES; i++)
+            {
+                // Максимум 25% подавления и плавный переход за ~8 мс.
+                if (gainQ8 < targetGain) gainQ8++;
+                else if (gainQ8 > targetGain) gainQ8--;
+                queue[head][i] = static_cast<int16_t>(
+                    (static_cast<int32_t>(queue[head][i]) * gainQ8) >> 8);
+            }
         }
     }
 

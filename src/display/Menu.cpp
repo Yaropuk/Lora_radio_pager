@@ -9,8 +9,7 @@ void Menu::draw(Display& display) const
 {
     static const char* const items[ITEM_COUNT] =
     {
-        "Walkie-talkie", "LoRa messages", "Voice message",
-        "Connection", "Radio test", "Spectrum"
+        "Walkie-talkie", "LoRa messages", "Voice message", "Connection"
     };
 
     if (selected < top) top = selected;

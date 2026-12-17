@@ -9,8 +9,7 @@ extern "C" {
 #include "codec2.h"
 }
 
-// Запись → сжатие → SAVED IN RAM → прослушивание или отправка.
-// Push: новая запись/стоп, Confirm: отправить, Right: принятое, Left: локальное.
+// Voice message → Outgoing (запись/сохранение/отправка) или Inbox (приём).
 class VoiceScreen : public AppScreen
 {
 public:
@@ -28,12 +27,13 @@ private:
     static constexpr uint32_t BLOCKS_PER_SECOND =
         Microphone::SAMPLE_RATE / Microphone::BLOCK_SAMPLES;
     static constexpr uint32_t MAX_BLOCKS = MAX_SECONDS * BLOCKS_PER_SECOND;
+    static constexpr uint32_t MENU_ITEMS = 2;
     static_assert(Microphone::BLOCK_SAMPLES == 160, "Codec2 2400 uses 160 samples");
     static_assert(MAX_BLOCKS == PagerProtocol::MAX_VOICE_FRAMES);
 
     enum class State : uint8_t
     {
-        Idle, Recording, Encoding, Saved, Playing,
+        Menu, Outgoing, Recording, Encoding, Saved, Inbox, Playing,
         DecodingLocal, DecodingRemote, Sending
     };
 
@@ -42,7 +42,8 @@ private:
     Speaker& speaker;
     PagerService& service;
 
-    State state = State::Idle;
+    State state = State::Menu;
+    uint32_t menuRow = 0;
     uint32_t length = 0;
     uint32_t playLength = 0;
     uint32_t position = 0;
@@ -54,6 +55,7 @@ private:
     uint32_t encodeMaxMs = 0;
     bool encodedReady = false;
     bool pcmLocal = true;
+    bool inboxContext = false;
     CODEC2* codec = nullptr;
 
     // Временное хранилище сохраняется при выходе из экрана и стирается только
@@ -62,6 +64,7 @@ private:
     uint8_t encoded[PagerProtocol::MAX_VOICE_BYTES] = {};
     uint8_t remoteEncoded[PagerProtocol::MAX_VOICE_BYTES] = {};
 
+    void openSelected();
     void startRecording();
     void startEncoding();
     void startPlayback();
@@ -71,4 +74,7 @@ private:
     void discardMicrophone();
     void destroyCodec();
     void draw();
+    void drawMenu();
+    void drawInbox();
+    void drawWorkflow();
 };

@@ -53,7 +53,7 @@ void WalkieScreen::update()
         return;
     }
 
-    const bool held = input.isPressed(Input::Event::Confirm);
+    const bool held = input.isPressed(Input::Event::Push);
     if (waitRelease)
     {
         if (!held) waitRelease = false;
@@ -162,7 +162,7 @@ void WalkieScreen::draw()
     const char* status = "RADIO BUSY / ERROR";
     if (active)
     {
-        if (waitRelease) status = "RELEASE OK FIRST";
+        if (waitRelease) status = "RELEASE PUSH FIRST";
         else if (talking) status = "TX - SPEAK NOW";
         else if (service.walkieReceiving()) status = "RX VOICE";
         else status = "LISTENING";
@@ -183,6 +183,6 @@ void WalkieScreen::draw()
     display.drawTextCentered(29, status);
     display.drawTextCentered(42, radioLine);
     display.drawTextCentered(54, timing);
-    display.drawTextCentered(63, "Hold OK Back:exit");
+    display.drawTextCentered(63, "Hold PUSH Back:exit");
     display.requestSend();
 }

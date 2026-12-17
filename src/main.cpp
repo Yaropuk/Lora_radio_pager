@@ -2,8 +2,6 @@
 #include <cstdio>
 #include "app/ConnectionScreen.h"
 #include "app/MessagesScreen.h"
-#include "app/RadioTestScreen.h"
-#include "app/ScannerScreen.h"
 #include "app/VoiceScreen.h"
 #include "app/WalkieScreen.h"
 #include "radio/Sx1278.h"
@@ -109,13 +107,10 @@ static VoiceScreen voiceScreen(display, microphone, speaker, pager);
 static MessagesScreen messagesScreen(display, pager);
 static WalkieScreen walkieScreen(display, microphone, speaker, pager, input);
 static ConnectionScreen connectionScreen(display, settings);
-static RadioTestScreen radioTestScreen(display, radio, RADIO_PINS, settings);
-static ScannerScreen scannerScreen(display, radio, RADIO_PINS);
 
 static AppScreen* const screens[Menu::ITEM_COUNT] =
 {
-    &walkieScreen, &messagesScreen, &voiceScreen,
-    &connectionScreen, &radioTestScreen, &scannerScreen
+    &walkieScreen, &messagesScreen, &voiceScreen, &connectionScreen
 };
 
 int main()
@@ -173,9 +168,6 @@ int main()
             else if (event == Input::Event::Push || event == Input::Event::Confirm)
             {
                 active = screens[menu.getSelected()];
-                // Диагностика получает радио только после остановки фонового RX.
-                if (active == &radioTestScreen || active == &scannerScreen)
-                    pager.update(false);
                 active->enter();
             }
         }
@@ -189,7 +181,7 @@ int main()
             menu.draw(display);
         }
 
-        pager.update(active != &radioTestScreen && active != &scannerScreen);
+        pager.update();
 
         if (active != &voiceScreen && active != &walkieScreen)
         {

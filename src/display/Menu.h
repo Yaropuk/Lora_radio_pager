@@ -5,7 +5,7 @@
 class Menu
 {
 public:
-    static constexpr int ITEM_COUNT = 6;
+    static constexpr int ITEM_COUNT = 4;
     static constexpr int VISIBLE = 4;
 
     // delta: -1 вверх, +1 вниз (по кругу)
