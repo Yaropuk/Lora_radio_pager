@@ -16,12 +16,15 @@ bool PagerService::applySettings()
     const uint32_t signature = s.myId | (s.peerId << 8) |
         (s.channel << 16) | (s.powerDbm << 20) | (s.range << 28);
     if (signature == settingsSignature) return radioReady;
-    settingsSignature = signature;
 
     static constexpr uint8_t spreading[Settings::RANGE_COUNT] = {7, 9, 11};
     static constexpr uint32_t timeouts[Settings::RANGE_COUNT] = {1200, 2500, 7000};
     ackTimeoutMs = timeouts[s.range];
-    radioReady = radio.configureLoRa(s.frequencyKhz(), spreading[s.range], s.powerDbm);
+
+    const uint8_t sf = walkieActive ? 7 : spreading[s.range];
+    const uint32_t bandwidth = walkieActive ? LIVE_BANDWIDTH_KHZ : 125;
+    radioReady = radio.configureLoRa(s.frequencyKhz(), sf, s.powerDbm, bandwidth);
+    if (radioReady) settingsSignature = signature;
     return radioReady;
 }
 
@@ -40,11 +43,14 @@ void PagerService::update(bool allowRadio)
         applySettings();
         if (outgoing.active) outgoing.nextAttempt = HAL_GetTick();
     }
-    if (!radioReady || !applySettings()) return;
+    if (!applySettings()) return;
 
     radio.poll();
-    if (radio.takeTxFailed() && outgoing.active)
-        outgoing.nextAttempt = HAL_GetTick() + 20;
+    if (radio.takeTxFailed())
+    {
+        txErrorCount++;
+        if (outgoing.active) outgoing.nextAttempt = HAL_GetTick() + 20;
+    }
     radio.takeTxDone();
 
     Sx1278::Packet raw;
@@ -57,17 +63,19 @@ void PagerService::update(bool allowRadio)
         {
             peerRssi = raw.rssi;
             peerSeen = HAL_GetTick();
+            rxPacketCount++;
             processReceived(packet, raw.rssi);
         }
     }
 
-    processOutgoing();
+    if (walkieActive) processWalkieTx();
+    else processOutgoing();
 }
 
 bool PagerService::sendText(const char* text)
 {
-    if (!radioReady || outgoing.active || text == nullptr || settings.value.myId ==
-        settings.value.peerId) return false;
+    if (!radioReady || walkieActive || outgoing.active || text == nullptr ||
+        settings.value.myId == settings.value.peerId) return false;
     const uint32_t length = std::strlen(text);
     if (length == 0 || length > PagerProtocol::MAX_TEXT) return false;
 
@@ -86,8 +94,8 @@ bool PagerService::sendText(const char* text)
 bool PagerService::sendVoice(const uint8_t* data,
                              const PagerProtocol::VoiceInfo& info)
 {
-    if (!radioReady || outgoing.active || data == nullptr || info.frames == 0 ||
-        info.frames > PagerProtocol::MAX_VOICE_FRAMES ||
+    if (!radioReady || walkieActive || outgoing.active || data == nullptr ||
+        info.frames == 0 || info.frames > PagerProtocol::MAX_VOICE_FRAMES ||
         info.bytes != info.frames * PagerProtocol::VOICE_BYTES_PER_FRAME ||
         settings.value.myId == settings.value.peerId) return false;
 
@@ -152,6 +160,7 @@ bool PagerService::transmitCurrent()
         outgoing.nextAttempt = HAL_GetTick() + 30;
         return false;
     }
+    txPacketCount++;
     outgoing.nextAttempt = HAL_GetTick() + ackTimeoutMs;
     return true;
 }
@@ -162,7 +171,7 @@ void PagerService::processOutgoing()
     const uint32_t now = HAL_GetTick();
     if (static_cast<int32_t>(now - outgoing.nextAttempt) < 0) return;
 
-    if (outgoing.attempts > 1 && outgoing.attempts > MAX_ATTEMPTS)
+    if (outgoing.attempts > MAX_ATTEMPTS)
     {
         outgoing.active = false;
         setStatus("TX failed");
@@ -173,21 +182,31 @@ void PagerService::processOutgoing()
     {
         char retry[32];
         std::snprintf(retry, sizeof(retry), "Retry %u/%u",
-                      outgoing.attempts - 1, MAX_ATTEMPTS);
+                      outgoing.attempts - 1, MAX_ATTEMPTS - 1);
         setStatus(retry);
     }
 
-    if (transmitCurrent()) outgoing.attempts++;
+    // Ошибка запуска TX тоже считается попыткой, иначе при неисправном радио
+    // экран мог бесконечно оставаться в состоянии отправки.
+    transmitCurrent();
+    outgoing.attempts++;
 }
 
 void PagerService::processReceived(const PagerProtocol::Packet& packet, int16_t rssi)
 {
+    if (walkieActive)
+    {
+        if (packet.type == PagerProtocol::Type::LiveAudio) receiveWalkie(packet, rssi);
+        return;
+    }
+
     switch (packet.type)
     {
     case PagerProtocol::Type::Text: receiveText(packet, rssi); break;
     case PagerProtocol::Type::VoiceStart: receiveVoiceStart(packet); break;
     case PagerProtocol::Type::VoiceData: receiveVoiceData(packet); break;
     case PagerProtocol::Type::Ack: processAck(packet); break;
+    case PagerProtocol::Type::LiveAudio: break;
     }
 }
 
@@ -201,6 +220,7 @@ void PagerService::processAck(const PagerProtocol::Packet& ack)
         (outgoing.startPhase ? PagerProtocol::Type::VoiceStart :
                                PagerProtocol::Type::VoiceData);
     if (ack.payload[0] != static_cast<uint8_t>(expected)) return;
+    ackPacketCount++;
 
     if (!outgoing.voice)
     {
@@ -267,6 +287,7 @@ void PagerService::receiveVoiceStart(const PagerProtocol::Packet& packet)
     if (!(incomingVoice && incomingVoiceId == packet.messageId &&
           incomingVoiceSource == packet.source))
     {
+        completedVoiceValid = false;
         incomingVoice = true;
         incomingVoiceId = packet.messageId;
         incomingVoiceSource = packet.source;
@@ -282,18 +303,29 @@ void PagerService::receiveVoiceStart(const PagerProtocol::Packet& packet)
 
 void PagerService::receiveVoiceData(const PagerProtocol::Packet& packet)
 {
+    // Запись уже завершена, но отправитель мог не получить последний ACK.
+    // Повтор любого фрагмента этой записи подтверждаем повторно, не перезаписывая её.
+    if (completedVoiceValid && packet.messageId == completedVoiceId &&
+        packet.source == completedVoiceSource && packet.total == completedVoiceTotal &&
+        packet.sequence < completedVoiceTotal)
+    {
+        sendAck(packet);
+        return;
+    }
+
     if (!incomingVoice || packet.messageId != incomingVoiceId ||
         packet.source != incomingVoiceSource || packet.total != incomingTotal)
         return;
 
     if (packet.sequence < incomingNextSequence)
     {
-        sendAck(packet); // повтор после потерянного ACK
+        sendAck(packet);
         return;
     }
     if (packet.sequence != incomingNextSequence) return;
 
     const uint32_t offset = packet.sequence * PagerProtocol::VOICE_CHUNK;
+    if (offset >= incomingInfo.bytes) return;
     const uint32_t expected = min(PagerProtocol::VOICE_CHUNK,
                                   incomingInfo.bytes - offset);
     if (packet.payloadLength != expected || offset + expected > sizeof(receivedVoice))
@@ -305,6 +337,10 @@ void PagerService::receiveVoiceData(const PagerProtocol::Packet& packet)
 
     if (incomingNextSequence >= incomingTotal)
     {
+        completedVoiceValid = true;
+        completedVoiceId = incomingVoiceId;
+        completedVoiceSource = incomingVoiceSource;
+        completedVoiceTotal = incomingTotal;
         incomingVoice = false;
         if (incomingBytes == incomingInfo.bytes &&
             PagerProtocol::crc32(receivedVoice, incomingBytes) == incomingInfo.crc32)
@@ -337,8 +373,165 @@ void PagerService::sendAck(const PagerProtocol::Packet& original)
 
     uint8_t bytes[PagerProtocol::MAX_PACKET];
     uint32_t length = 0;
-    if (PagerProtocol::encode(ack, bytes, sizeof(bytes), length))
-        radio.transmit(bytes, length);
+    if (PagerProtocol::encode(ack, bytes, sizeof(bytes), length) &&
+        radio.transmit(bytes, length)) txPacketCount++;
+}
+
+bool PagerService::beginWalkie()
+{
+    if (!radioReady || outgoing.active || walkieActive) return false;
+    walkieActive = true;
+    walkieTalking = false;
+    liveTxPending = false;
+    incomingVoice = false; // узкий быстрый режим несовместим с приёмом VoiceData
+    clearLiveRx();
+    settingsSignature = 0xFFFFFFFFUL;
+    if (!applySettings())
+    {
+        walkieActive = false;
+        settingsSignature = 0xFFFFFFFFUL;
+        applySettings();
+        return false;
+    }
+    setStatus("Walkie ready");
+    return true;
+}
+
+void PagerService::endWalkie()
+{
+    if (!walkieActive) return;
+    walkieTalking = false;
+    walkieActive = false;
+    liveTxPending = false;
+    clearLiveRx();
+    settingsSignature = 0xFFFFFFFFUL;
+    applySettings();
+    setStatus("Radio ready");
+}
+
+void PagerService::setWalkieTalk(bool talk)
+{
+    if (!walkieActive || walkieTalking == talk) return;
+    walkieTalking = talk;
+    liveTxPending = false;
+    clearLiveRx();
+
+    if (talk)
+    {
+        liveTxMessageId = nextMessageId++;
+        if (nextMessageId == 0) nextMessageId = 1;
+        liveTxSequence = 0;
+        liveTxFrames = 0;
+        setStatus("Walkie TX");
+    }
+    else
+    {
+        if (!radio.isTransmitting()) radio.startReceive();
+        setStatus("Walkie RX");
+    }
+}
+
+bool PagerService::queueWalkieAudio(const uint8_t* data, uint8_t frames)
+{
+    if (!walkieActive || !walkieTalking || liveTxPending || data == nullptr ||
+        frames == 0 || frames > LIVE_FRAMES_PER_PACKET) return false;
+    std::memcpy(liveTxData, data, frames * PagerProtocol::VOICE_BYTES_PER_FRAME);
+    liveTxFrames = frames;
+    liveTxPending = true;
+    return true;
+}
+
+void PagerService::processWalkieTx()
+{
+    if (!walkieActive || !walkieTalking || !liveTxPending || radio.isTransmitting())
+        return;
+
+    PagerProtocol::Packet packet = {};
+    packet.type = PagerProtocol::Type::LiveAudio;
+    packet.source = settings.value.myId;
+    packet.destination = settings.value.peerId;
+    packet.messageId = liveTxMessageId;
+    packet.sequence = liveTxSequence;
+    packet.total = 0;
+    packet.payloadLength = static_cast<uint8_t>(1 +
+        liveTxFrames * PagerProtocol::VOICE_BYTES_PER_FRAME);
+    packet.payload[0] = liveTxFrames;
+    std::memcpy(packet.payload + 1, liveTxData,
+                liveTxFrames * PagerProtocol::VOICE_BYTES_PER_FRAME);
+
+    uint8_t bytes[PagerProtocol::MAX_PACKET];
+    uint32_t length = 0;
+    if (PagerProtocol::encode(packet, bytes, sizeof(bytes), length) &&
+        radio.transmit(bytes, length))
+    {
+        liveTxPending = false;
+        liveTxSequence++;
+        txPacketCount++;
+    }
+}
+
+void PagerService::receiveWalkie(const PagerProtocol::Packet& packet, int16_t rssi)
+{
+    if (!walkieActive || walkieTalking || packet.total != 0 ||
+        packet.payloadLength < 1 + PagerProtocol::VOICE_BYTES_PER_FRAME) return;
+
+    const uint8_t frames = packet.payload[0];
+    if (frames == 0 || frames > LIVE_FRAMES_PER_PACKET ||
+        packet.payloadLength != 1 + frames * PagerProtocol::VOICE_BYTES_PER_FRAME)
+        return;
+
+    const bool newSession = !liveRxHaveSession ||
+        liveRxMessageId != packet.messageId;
+    if (newSession)
+    {
+        clearLiveRx();
+        liveRxHaveSession = true;
+        liveRxMessageId = packet.messageId;
+        liveRxLost = 0;
+    }
+    else
+    {
+        const uint16_t delta = static_cast<uint16_t>(
+            packet.sequence - liveRxLastSequence);
+        if (delta == 0 || delta >= 0x8000U) return; // повтор или старый пакет
+        if (delta > 1) liveRxLost += delta - 1;
+    }
+
+    liveRxLastSequence = packet.sequence;
+    liveRxLastSeen = HAL_GetTick();
+    liveRxRssi = rssi;
+
+    const uint32_t next = (liveRxHead + 1) % LIVE_QUEUE_SIZE;
+    if (next == liveRxTail)
+    {
+        liveRxDropped++;
+        return;
+    }
+
+    LiveBlock& block = liveRxQueue[liveRxHead];
+    block.frames = frames;
+    block.newSession = newSession;
+    std::memcpy(block.data, packet.payload + 1,
+                frames * PagerProtocol::VOICE_BYTES_PER_FRAME);
+    liveRxHead = next;
+}
+
+bool PagerService::readWalkieAudio(uint8_t* data, uint8_t& frames, bool& newSession)
+{
+    if (data == nullptr || liveRxTail == liveRxHead) return false;
+    LiveBlock& block = liveRxQueue[liveRxTail];
+    frames = block.frames;
+    newSession = block.newSession;
+    std::memcpy(data, block.data, frames * PagerProtocol::VOICE_BYTES_PER_FRAME);
+    liveRxTail = (liveRxTail + 1) % LIVE_QUEUE_SIZE;
+    return true;
+}
+
+void PagerService::clearLiveRx()
+{
+    liveRxHead = liveRxTail = 0;
+    liveRxHaveSession = false;
+    liveRxLastSeen = 0;
 }
 
 const PagerService::TextMessage* PagerService::textAt(uint32_t newestFirst) const

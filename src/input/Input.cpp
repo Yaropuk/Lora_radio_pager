@@ -107,3 +107,12 @@ Input::Event Input::poll()
 
     return event;
 }
+
+bool Input::isPressed(Event event) const
+{
+    for (const Button& button : buttons)
+    {
+        if (button.event == event) return button.pressed;
+    }
+    return false;
+}

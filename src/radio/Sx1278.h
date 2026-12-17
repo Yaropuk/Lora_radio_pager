@@ -26,9 +26,9 @@ public:
 
     bool begin(const Pins& newPins);
 
-    // 125 кГц, CR 4/5, explicit header, CRC. spreadingFactor: 7..12.
+    // CR 4/5, explicit header, CRC. spreadingFactor: 7..12, bandwidth: 125/250/500.
     bool configureLoRa(uint32_t frequencyKhz, uint8_t spreadingFactor,
-                       uint8_t powerDbm);
+                       uint8_t powerDbm, uint32_t bandwidthKhz = 125);
     bool startReceive();
     bool transmit(const uint8_t* data, uint32_t length);
     void poll();
@@ -63,6 +63,7 @@ private:
     bool txDone = false;
     bool txFailed = false;
     uint32_t txStarted = 0;
+    uint32_t lastIrqPoll = 0;
     int16_t lastRssi = 0;
     int8_t lastSnr = 0;
 

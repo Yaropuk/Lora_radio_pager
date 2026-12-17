@@ -5,6 +5,6 @@
   "build": {
     "includeDir": "src",
     "srcDir": "src",
-    "flags": ["-D__EMBEDDED__", "-Wno-unused-function"]
+    "flags": ["-D__EMBEDDED__", "-Wno-unused-function", "-O3"]
   }
 }

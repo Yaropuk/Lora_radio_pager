@@ -88,7 +88,7 @@ namespace PagerProtocol
 
         const uint8_t type = data[3];
         if (type < static_cast<uint8_t>(Type::Text) ||
-            type > static_cast<uint8_t>(Type::Ack)) return false;
+            type > static_cast<uint8_t>(Type::LiveAudio)) return false;
         if (data[12] > MAX_PAYLOAD || length != HEADER_SIZE + data[12] + CRC_SIZE)
             return false;
         if (get16(data + length - 2) != crc16(data, length - 2)) return false;

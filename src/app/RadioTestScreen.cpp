@@ -37,7 +37,7 @@ void RadioTestScreen::update()
     }
     lastDraw = HAL_GetTick();
 
-    char line[24];
+    char line[28];
 
     display.clear();
     display.drawTextCentered(10, "RADIO TEST");

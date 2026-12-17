@@ -7,7 +7,7 @@ static_assert(Microphone::BLOCK_SAMPLES == Speaker::BLOCK_SAMPLES,
 
 void VoiceScreen::enter()
 {
-    if (state != State::Sending) state = State::Idle;
+    if (state != State::Sending) state = encodedReady ? State::Saved : State::Idle;
     draw();
 }
 
@@ -15,10 +15,10 @@ bool VoiceScreen::handle(Input::Event event)
 {
     if (event == Input::Event::Back)
     {
-        if (state == State::Idle) return false;
+        if (state == State::Idle || state == State::Saved) return false;
         if (state == State::Sending)
         {
-            state = State::Idle; // передача продолжится в фоне
+            state = State::Saved; // передача продолжится в фоне
             draw();
             return true;
         }
@@ -26,19 +26,23 @@ bool VoiceScreen::handle(Input::Event event)
     }
     else if (event == Input::Event::Push)
     {
-        if (state == State::Idle && !service.busy()) startRecording();
+        if ((state == State::Idle || state == State::Saved) && !service.busy())
+            startRecording();
         else if (state == State::Recording) startEncoding();
         else if (state == State::Playing) stop();
     }
-    else if (event == Input::Event::Confirm && state == State::Idle)
+    else if (event == Input::Event::Confirm &&
+             (state == State::Idle || state == State::Saved))
     {
         sendLocal();
     }
-    else if (event == Input::Event::Right && state == State::Idle && service.hasVoice())
+    else if (event == Input::Event::Right &&
+             (state == State::Idle || state == State::Saved) && service.hasVoice())
     {
         startDecoding(true);
     }
-    else if (event == Input::Event::Left && state == State::Idle && length > 0)
+    else if (event == Input::Event::Left &&
+             (state == State::Idle || state == State::Saved) && encodedReady)
     {
         if (pcmLocal) startPlayback();
         else startDecoding(false);
@@ -60,15 +64,20 @@ void VoiceScreen::update()
 
     if (state == State::Encoding && codec != nullptr)
     {
+        const uint32_t started = HAL_GetTick();
         codec2_encode(codec, encoded + encodedFrames * PagerProtocol::VOICE_BYTES_PER_FRAME,
                       recording[encodedFrames]);
+        const uint32_t elapsed = HAL_GetTick() - started;
+        encodeTotalMs += elapsed;
+        if (elapsed > encodeMaxMs) encodeMaxMs = elapsed;
         encodedFrames++;
         if (encodedFrames >= length)
         {
             destroyCodec();
             encodedReady = true;
             pcmLocal = true;
-            startPlayback();
+            state = State::Saved;
+            draw();
         }
     }
     else if (state == State::DecodingLocal || state == State::DecodingRemote)
@@ -95,7 +104,7 @@ void VoiceScreen::update()
     }
     else if (state == State::Sending && !service.busy())
     {
-        state = State::Idle;
+        state = State::Saved;
         draw();
     }
 
@@ -107,6 +116,7 @@ void VoiceScreen::startRecording()
     discardMicrophone();
     speaker.clear();
     length = position = playLength = encodedFrames = 0;
+    encodeTotalMs = encodeMaxMs = 0;
     encodedReady = false;
     pcmLocal = true;
     state = State::Recording;
@@ -125,16 +135,18 @@ void VoiceScreen::startEncoding()
     if (codec == nullptr)
     {
         state = State::Idle;
+        draw();
         return;
     }
     encodedFrames = 0;
+    encodeTotalMs = encodeMaxMs = 0;
     state = State::Encoding;
     draw();
 }
 
 void VoiceScreen::startPlayback()
 {
-    if (length == 0 || !pcmLocal) return;
+    if (!encodedReady || length == 0 || !pcmLocal) return;
     position = 0;
     playLength = length;
     state = State::Playing;
@@ -156,7 +168,6 @@ void VoiceScreen::startDecoding(bool remote)
     speaker.clear();
     if (remote)
     {
-        // Сервис может начать приём следующего сообщения во время декодирования.
         std::memcpy(remoteEncoded, service.voiceData(),
                     decodeTotal * PagerProtocol::VOICE_BYTES_PER_FRAME);
     }
@@ -183,7 +194,7 @@ void VoiceScreen::stop()
 {
     speaker.clear();
     destroyCodec();
-    state = State::Idle;
+    state = encodedReady ? State::Saved : State::Idle;
     draw();
 }
 
@@ -206,33 +217,54 @@ void VoiceScreen::draw()
 {
     lastDraw = HAL_GetTick();
     const char* title = "VOICE MESSAGE";
-    const char* hint = service.hasVoice() ? "Push:rec >:RX OK:send" : "Push:rec OK:send";
+    const char* hint = service.hasVoice() ? "Push:rec >RX OK:send" : "Push:rec OK:send";
     uint32_t current = 0;
     uint32_t total = MAX_BLOCKS;
+    char details[32];
+    char counters[32] = "";
+    std::snprintf(details, sizeof(details), "%s", service.status());
 
     if (state == State::Recording)
     {
-        title = "RECORDING";
-        hint = "Push: stop+encode";
+        title = "RECORDING TO RAM";
+        hint = "Push: stop+save";
         current = length;
+        std::snprintf(details, sizeof(details), "Drop:%lu",
+                      static_cast<unsigned long>(microphone.getDroppedBlocks()));
     }
     else if (state == State::Encoding)
     {
-        title = "ENCODING C2";
+        title = "SAVING / CODEC2";
         hint = "Please wait";
         current = encodedFrames;
         total = length;
+        std::snprintf(details, sizeof(details), "Frame:%lu max:%lu ms",
+                      static_cast<unsigned long>(encodedFrames ? encodeTotalMs / encodedFrames : 0),
+                      static_cast<unsigned long>(encodeMaxMs));
+    }
+    else if (state == State::Saved)
+    {
+        title = "SAVED IN RAM";
+        if (std::strcmp(service.status(), "TX failed") == 0) title = "TX FAILED - SAVED";
+        else if (std::strcmp(service.status(), "Voice delivered") == 0)
+            title = "DELIVERED + SAVED";
+        hint = service.busy() ? "Wait for TX" : "OK:send Push:new";
+        current = total = length;
+        const uint32_t average = encodedFrames ? encodeTotalMs / encodedFrames : 0;
+        std::snprintf(details, sizeof(details), "C2 avg:%lu max:%lu ms",
+                      static_cast<unsigned long>(average),
+                      static_cast<unsigned long>(encodeMaxMs));
     }
     else if (state == State::Playing)
     {
-        title = pcmLocal ? "PLAY LOCAL" : "PLAY RECEIVED";
+        title = pcmLocal ? "PLAY SAVED" : "PLAY RECEIVED";
         hint = "Push: stop";
         current = position;
         total = playLength;
     }
     else if (state == State::DecodingLocal || state == State::DecodingRemote)
     {
-        title = state == State::DecodingRemote ? "DECODING RX" : "DECODING LOCAL";
+        title = state == State::DecodingRemote ? "DECODING RX" : "DECODING SAVED";
         hint = "Please wait";
         current = decodePosition;
         total = decodeTotal;
@@ -240,9 +272,14 @@ void VoiceScreen::draw()
     else if (state == State::Sending)
     {
         title = "SENDING VOICE";
-        hint = service.status();
         current = service.outgoingProgress();
         total = 100;
+        std::snprintf(counters, sizeof(counters),
+                      "P:%lu A:%lu E:%lu",
+                      static_cast<unsigned long>(service.transmittedPackets()),
+                      static_cast<unsigned long>(service.receivedAcks()),
+                      static_cast<unsigned long>(service.transmitErrors()));
+        hint = counters;
     }
     else if (service.incomingProgress() > 0 && service.incomingProgress() < 100)
     {
@@ -265,7 +302,7 @@ void VoiceScreen::draw()
     display.drawTextCentered(29, time);
     display.drawProgressBar(2, 34, 124, 12,
         total ? static_cast<int>(current * 100 / total) : 0);
-    display.drawTextCentered(55, service.status());
+    display.drawTextCentered(55, details);
     display.drawTextCentered(63, hint);
     display.requestSend();
 }

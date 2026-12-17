@@ -65,6 +65,9 @@ bool Sx1278::begin(const Pins& newPins)
     HAL_Delay(10);
 
     version = readRegister(REG_VERSION);
+    packetReady = false;
+    txDone = false;
+    txFailed = false;
     state = version == 0x12 ? State::Idle : State::Error;
     return version == 0x12;
 }
@@ -130,8 +133,17 @@ void Sx1278::setFrequencyKhz(uint32_t khz)
 }
 
 bool Sx1278::configureLoRa(uint32_t frequencyKhz, uint8_t spreadingFactor,
-                           uint8_t powerDbm)
+                           uint8_t powerDbm, uint32_t bandwidthKhz)
 {
+    uint8_t bandwidthBits = 0;
+    switch (bandwidthKhz)
+    {
+    case 125: bandwidthBits = 7; break;
+    case 250: bandwidthBits = 8; break;
+    case 500: bandwidthBits = 9; break;
+    default: return false;
+    }
+
     if (state == State::Error || spreadingFactor < 7 || spreadingFactor > 12 ||
         powerDbm < 2 || powerDbm > 17) return false;
 
@@ -142,23 +154,27 @@ bool Sx1278::configureLoRa(uint32_t frequencyKhz, uint8_t spreadingFactor,
 
     writeRegister(REG_PA_CONFIG, static_cast<uint8_t>(0x80 | (powerDbm - 2)));
     writeRegister(REG_PA_RAMP, 0x09);
-    writeRegister(REG_OCP, 0x0B);
+    writeRegister(REG_OCP, 0x2B); // OCP включён, ограничение около 100 мА
     writeRegister(REG_LNA, static_cast<uint8_t>(readRegister(REG_LNA) | 0x03));
-    writeRegister(REG_MODEM_CONFIG1, 0x72); // BW125, CR4/5, explicit header
+    writeRegister(REG_MODEM_CONFIG1,
+        static_cast<uint8_t>((bandwidthBits << 4) | 0x02)); // CR4/5, explicit
     writeRegister(REG_MODEM_CONFIG2,
         static_cast<uint8_t>((spreadingFactor << 4) | 0x04));
     writeRegister(REG_MODEM_CONFIG3,
-        spreadingFactor >= 11 ? 0x0C : 0x04); // AGC + LDRO при необходимости
+        spreadingFactor >= 11 && bandwidthKhz == 125 ? 0x0C : 0x04);
     writeRegister(REG_SYMB_TIMEOUT_LSB, 0x64);
     writeRegister(REG_PREAMBLE_MSB, 0);
     writeRegister(REG_PREAMBLE_LSB, spreadingFactor >= 11 ? 12 : 8);
     writeRegister(REG_MAX_PAYLOAD_LENGTH, MAX_PACKET);
-    writeRegister(REG_DETECT_OPTIMIZE, spreadingFactor == 6 ? 0x03 : 0x05);
-    writeRegister(REG_DETECT_THRESHOLD, spreadingFactor == 6 ? 0x0A : 0x0C);
+    writeRegister(REG_DETECT_OPTIMIZE, 0x05);
+    writeRegister(REG_DETECT_THRESHOLD, 0x0C);
     writeRegister(REG_SYNC_WORD, 0x42);
     writeRegister(REG_FIFO_TX_BASE, 0);
     writeRegister(REG_FIFO_RX_BASE, 0);
     writeRegister(REG_DIO_MAPPING2, 0);
+    packetReady = false;
+    txDone = false;
+    txFailed = false;
     return startReceive();
 }
 
@@ -204,8 +220,13 @@ void Sx1278::poll()
         return;
     }
 
-    if (!dio0()) return;
+    const uint32_t now = HAL_GetTick();
+    // DIO0 даёт быструю реакцию, но регистр IRQ дополнительно опрашивается
+    // каждую миллисекунду: обмен не зависает при неподключённом DIO0.
+    if (!dio0() && now == lastIrqPoll) return;
+    lastIrqPoll = now;
     const uint8_t flags = readRegister(REG_IRQ_FLAGS);
+    if (flags == 0) return;
     writeRegister(REG_IRQ_FLAGS, 0xFF);
 
     if ((flags & IRQ_TX_DONE) && state == State::Transmitting)

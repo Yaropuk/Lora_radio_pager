@@ -119,7 +119,12 @@ void MessagesScreen::draw()
     {
         display.drawTextCentered(12, "SENDING TEXT");
         display.drawTextCentered(34, service.status());
-        display.drawTextCentered(60, "Wait for ACK");
+        char counters[28];
+        std::snprintf(counters, sizeof(counters), "P:%lu A:%lu E:%lu",
+            static_cast<unsigned long>(service.transmittedPackets()),
+            static_cast<unsigned long>(service.receivedAcks()),
+            static_cast<unsigned long>(service.transmitErrors()));
+        display.drawTextCentered(60, counters);
     }
     display.requestSend();
 }

@@ -34,6 +34,9 @@ public:
 
     Event poll();
 
+    // Текущее дебаунсированное состояние кнопки (для push-to-talk).
+    bool isPressed(Event event) const;
+
 private:
     static constexpr uint32_t DEBOUNCE_MS = 20;
     static constexpr int STEPS_PER_DETENT = 4;   // у некоторых энкодеров 2
@@ -43,7 +46,7 @@ private:
     {
         Pin pin;
         Event event;
-        bool pressed;
+        volatile bool pressed;
         uint32_t debounce;
     };
 

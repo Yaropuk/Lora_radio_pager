@@ -21,7 +21,8 @@ namespace PagerProtocol
         Text = 1,
         VoiceStart = 2,
         VoiceData = 3,
-        Ack = 4
+        Ack = 4,
+        LiveAudio = 5
     };
 
     struct Packet

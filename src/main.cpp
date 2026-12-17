@@ -4,8 +4,8 @@
 #include "app/MessagesScreen.h"
 #include "app/RadioTestScreen.h"
 #include "app/ScannerScreen.h"
-#include "app/StubScreen.h"
 #include "app/VoiceScreen.h"
+#include "app/WalkieScreen.h"
 #include "radio/Sx1278.h"
 #include "service/PagerService.h"
 #include "settings/Settings.h"
@@ -37,14 +37,21 @@ static const Sx1278::Pins RADIO_PINS =
 
 static Input input;
 
+extern "C" uint32_t HAL_PWREx_GetVoltageRange(void)
+{
+    // В урезанном HAL проекта нет pwr_ex.c; RCC использует только это чтение.
+    return READ_BIT(PWR->VOSR, PWR_VOSR_VOS);
+}
+
 extern "C" void SysTick_Handler(void)
 {
     HAL_IncTick();
     input.tick();
 }
 
-static void configureClock()
+static bool configureClock()
 {
+    // Сначала возвращаем заведомо рабочий HSI 16 МГц.
     SET_BIT(RCC->CR, RCC_CR_HSION);
     while (!READ_BIT(RCC->CR, RCC_CR_HSIRDY)) {}
     __HAL_FLASH_SET_LATENCY(FLASH_LATENCY_1);
@@ -53,6 +60,41 @@ static void configureClock()
     while (READ_BIT(RCC->CFGR1, RCC_CFGR1_SWS) != RCC_CFGR1_SWS_0) {}
     SystemCoreClock = HSI_VALUE;
     HAL_InitTick(TICK_INT_PRIORITY);
+
+    // HSI 16 МГц -> PLL VCO 320 МГц -> SYSCLK 160 МГц.
+    __HAL_RCC_PWR_CLK_ENABLE();
+    __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+    while (!__HAL_PWR_GET_FLAG(PWR_FLAG_VOSRDY)) {}
+
+    RCC_OscInitTypeDef oscillator = {};
+    oscillator.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+    oscillator.HSIState = RCC_HSI_ON;
+    oscillator.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+    oscillator.PLL.PLLState = RCC_PLL_ON;
+    oscillator.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+    oscillator.PLL.PLLMBOOST = RCC_PLLMBOOST_DIV1;
+    oscillator.PLL.PLLM = 1;
+    oscillator.PLL.PLLN = 20;
+    oscillator.PLL.PLLP = 2;
+    oscillator.PLL.PLLQ = 2;
+    oscillator.PLL.PLLR = 2;
+    oscillator.PLL.PLLRGE = RCC_PLLVCIRANGE_1;
+    oscillator.PLL.PLLFRACN = 0;
+    if (HAL_RCC_OscConfig(&oscillator) != HAL_OK) return false;
+
+    RCC_ClkInitTypeDef clock = {};
+    clock.ClockType = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK |
+        RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2 | RCC_CLOCKTYPE_PCLK3;
+    clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    clock.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    clock.APB1CLKDivider = RCC_HCLK_DIV1;
+    clock.APB2CLKDivider = RCC_HCLK_DIV1;
+    clock.APB3CLKDivider = RCC_HCLK_DIV1;
+    if (HAL_RCC_ClockConfig(&clock, FLASH_LATENCY_4) != HAL_OK) return false;
+    SET_BIT(ICACHE->CR, ICACHE_CR_EN);
+
+    SystemCoreClockUpdate();
+    return HAL_InitTick(TICK_INT_PRIORITY) == HAL_OK && SystemCoreClock == 160000000UL;
 }
 
 // Большие буферы только в статической памяти.
@@ -65,7 +107,7 @@ static Sx1278 radio;
 static PagerService pager(radio, settings);
 static VoiceScreen voiceScreen(display, microphone, speaker, pager);
 static MessagesScreen messagesScreen(display, pager);
-static StubScreen walkieScreen(display, "WALKIE-TALKIE", "Use voice messages");
+static WalkieScreen walkieScreen(display, microphone, speaker, pager, input);
 static ConnectionScreen connectionScreen(display, settings);
 static RadioTestScreen radioTestScreen(display, radio, RADIO_PINS, settings);
 static ScannerScreen scannerScreen(display, radio, RADIO_PINS);
@@ -79,10 +121,20 @@ static AppScreen* const screens[Menu::ITEM_COUNT] =
 int main()
 {
     HAL_Init();
-    configureClock();
+    if (!configureClock())
+    {
+        // Остаёмся на HSI 16 МГц, чтобы сообщение можно было вывести.
+        SystemCoreClock = HSI_VALUE;
+        HAL_InitTick(TICK_INT_PRIORITY);
+    }
 
     if (!display.begin(DISPLAY_SDA, DISPLAY_SCL)) while (true) {}
-    display.showMessage("LORA RADIO", "Starting...");
+    if (SystemCoreClock != 160000000UL)
+    {
+        display.showMessage("CLOCK ERROR", "PLL 160 MHz");
+        while (true) {}
+    }
+    display.showMessage("LORA RADIO", "160 MHz starting...");
 
     if (!microphone.begin(MICROPHONE_IN))
     {
@@ -139,7 +191,7 @@ int main()
 
         pager.update(active != &radioTestScreen && active != &scannerScreen);
 
-        if (active != &voiceScreen)
+        if (active != &voiceScreen && active != &walkieScreen)
         {
             int16_t unused[Microphone::BLOCK_SAMPLES];
             while (microphone.read(unused)) {}

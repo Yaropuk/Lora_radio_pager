@@ -43,7 +43,7 @@ namespace
         case U8X8_MSG_DELAY_10MICRO:
         {
             for (volatile uint32_t i = 0;
-                i < argument * 10U;
+                i < argument * 100U;
                 i++)
             {
                 __NOP();
@@ -61,9 +61,9 @@ namespace
 
         case U8X8_MSG_DELAY_I2C:
         {
-            // Задержка для программного I2C.
+            // Задержка для программного I2C после перехода на 160 МГц.
             // 1–2: около 5 мкс, 4: около 2 мкс.
-            uint32_t loops = (argument <= 2) ? 5U : 2U;
+            uint32_t loops = (argument <= 2) ? 50U : 20U;
 
             for (volatile uint32_t i = 0;
                 i < loops;

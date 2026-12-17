@@ -9,8 +9,8 @@ extern "C" {
 #include "codec2.h"
 }
 
-// Голосовые сообщения: PCM 8 кГц -> Codec2 2400 -> LoRa -> Codec2 -> PCM.
-// Push: запись/стоп, Confirm: отправить, Right: принятое, Left: локальное.
+// Запись → сжатие → SAVED IN RAM → прослушивание или отправка.
+// Push: новая запись/стоп, Confirm: отправить, Right: принятое, Left: локальное.
 class VoiceScreen : public AppScreen
 {
 public:
@@ -33,7 +33,8 @@ private:
 
     enum class State : uint8_t
     {
-        Idle, Recording, Encoding, Playing, DecodingLocal, DecodingRemote, Sending
+        Idle, Recording, Encoding, Saved, Playing,
+        DecodingLocal, DecodingRemote, Sending
     };
 
     Display& display;
@@ -42,17 +43,21 @@ private:
     PagerService& service;
 
     State state = State::Idle;
-    uint32_t length = 0;       // локальных PCM/Codec2 блоков
+    uint32_t length = 0;
     uint32_t playLength = 0;
     uint32_t position = 0;
     uint32_t encodedFrames = 0;
     uint32_t decodePosition = 0;
     uint32_t decodeTotal = 0;
     uint32_t lastDraw = 0;
+    uint32_t encodeTotalMs = 0;
+    uint32_t encodeMaxMs = 0;
     bool encodedReady = false;
     bool pcmLocal = true;
     CODEC2* codec = nullptr;
 
+    // Временное хранилище сохраняется при выходе из экрана и стирается только
+    // новой записью или перезагрузкой. PCM-буфер повторно используется для RX.
     int16_t recording[MAX_BLOCKS][Microphone::BLOCK_SAMPLES] = {};
     uint8_t encoded[PagerProtocol::MAX_VOICE_BYTES] = {};
     uint8_t remoteEncoded[PagerProtocol::MAX_VOICE_BYTES] = {};
